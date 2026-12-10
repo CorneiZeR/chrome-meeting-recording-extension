@@ -38,7 +38,13 @@ jobs:
 
   e2e:
     name: E2E (mocked capture & Drive)
-    runs-on: ubuntu-latest
+    # Pinned, not `ubuntu-latest`: that label moved to Ubuntu 26.04, and
+    # `playwright install --with-deps` refuses an image its version does not
+    # know ("Playwright does not support chromium on ubuntu26.04-x64"), which
+    # fails the job before a single test runs. The pin holds until the
+    # Playwright dependency is bumped to a release that supports the newer
+    # image; the other jobs need no browser and ride `ubuntu-latest`.
+    runs-on: ubuntu-24.04
     # A headed browser under xvfb can hang instead of failing; without a bound
     # that spends hours of runner time saying nothing.
     timeout-minutes: 30
