@@ -331,6 +331,29 @@ describe('scrapingScript', () => {
     expect(lines[0]).toContain('John Doe : Hello world');
   });
 
+  it('does not repeat a committed line when the speaker talks on into the same block', async () => {
+    const region = mountCaptionsRegion(createCaptionBlock('user1', 'Вы', '1 2 3 4 5 тест'));
+    await flushMutations();
+
+    // The first utterance commits while Meet keeps the very same caption node.
+    jest.advanceTimersByTime(TIMEOUTS.CAPTION_GRACE_MS + 100);
+
+    const textNode = region.querySelector('.ygicle') as HTMLElement;
+    textNode.textContent = '1 2 3 4 5 тест проверка субтитров и записи';
+    await flushMutations();
+    jest.advanceTimersByTime(TIMEOUTS.CAPTION_GRACE_MS + 100);
+
+    const lines = (window as any)
+      .getTranscript()
+      .split('\n')
+      .filter((line: string) => line.trim());
+
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain('Вы : 1 2 3 4 5 тест');
+    expect(lines[1]).toContain('Вы : проверка субтитров и записи');
+    expect(lines[1]).not.toContain('1 2 3 4 5');
+  });
+
   it('re-states the observer count when the background clears the perf snapshot', async () => {
     // The background wipes the snapshot at the start of each recording, which
     // discards the attach-time observer count — a steady count is never

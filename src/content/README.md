@@ -38,6 +38,7 @@ Because the surface is unreliable, the *collection machinery around it* is defen
 - **Conservative end detection (never a false auto-stop).** `MeetingEndDetector` only fires after it has **seen an active meeting** (`hasSeenActiveMeeting`), waits out a **grace window**, **re-checks** the state in `confirmEnd`, and reports **at most once**. A transient "controls disappeared" blip can't stop a live recording.
 - **Structural-only end observation.** The end detector observes `childList + subtree` but **not** `characterData` — live captions mutate text on nearly every frame, and re-running the doc-wide leave-call query on each would be pure waste. An ended call restructures the DOM (controls removed, post-call screen added), which `childList` catches; a poll backstop owns worst-case latency.
 - **Dedup + grace-commit buffer.** `CaptionBuffer` normalizes text (lowercase, strip punctuation/whitespace) to dedupe Meet's repeated re-emissions of the same line, and commits a speaker's utterance only after `CAPTION_GRACE_MS` of silence — turning a stream of partial captions into clean, timestamped transcript lines.
+- **One caption node holds a whole turn, so every commit after the first must subtract the ones before it.** Meet does not open a fresh node when a speaker carries on past a pause: it keeps appending, and each reading restates the turn from its very beginning. The grace timer having already committed the first half, a naive second commit repeats it — the transcript grows by lines that each contain all their predecessors. `CaptionBuffer` therefore remembers what it has committed per speaker, cumulatively, and commits only the part beyond it. The match is normalized, because the speech engine keeps rewriting its own earlier words: a verbatim prefix test misses the continuation the moment Meet settles on a comma, and the whole line comes back.
 
 ## Diagram: transcript collection pipeline
 
@@ -88,6 +89,7 @@ The single most likely failure in the whole extension. Triage:
 | :--- | :--- | :--- |
 | Transcript empty, recording fine | `findCaptionsRegion` / `collectCaptionBlocks` selectors stale | `GoogleMeetAdapter.ts` |
 | Transcript empty **only** in a non-English Meet | a selector regressed to matching localized UI text | `GoogleMeetAdapter.ts` |
+| Each transcript line repeats the ones before it | the committed-prefix subtraction stopped matching (Meet rewrote the committed half, or the per-speaker key changed mid-turn) | `captionBuffer.ts` |
 | Captions never switch on by themselves; on by hand they transcribe fine | `findCaptionsToggle` / `findCaptionsMenuTrigger` no longer match the captions control, or Meet moved the toggle behind another layer | `GoogleMeetAdapter.ts` |
 | A Meet menu sits open over the recorded video | the captions menu was opened and not clicked shut | `../scrapingScript.ts` (`ensureCaptionsEnabled`) |
 | Speaker names wrong/blank | `getCaptionBlockData` (name/text node) selector drift | `GoogleMeetAdapter.ts` |
@@ -125,12 +127,13 @@ All timing lives in `shared/timeouts.ts` (`TIMEOUTS`), so the latency/safety tra
 | `MeetingProviderAdapter.ts` | the provider contract — the only boundary the rest of the pipeline knows |
 | `GoogleMeetAdapter.ts` | **the fragile part** — every Meet-specific selector + lifecycle heuristic |
 | `MeetingEndDetector.ts` | conservative auto-stop signal (observer + poll + grace + once) |
-| `captionBuffer.ts` | per-speaker dedup + grace-commit into timestamped transcript lines |
+| `captionBuffer.ts` | per-speaker dedup, committed-prefix subtraction, grace-commit into timestamped transcript lines |
 
 Orchestrator: [`../scrapingScript.ts`](../scrapingScript.ts) — `TranscriptCollector` wires the observers and exposes this module's outside surfaces: `window.getTranscript()` / `window.resetTranscript()`; the runtime handlers `GET_TRANSCRIPT` / `GET_TRANSCRIPT_CUES` / `RESET_TRANSCRIPT` / `GET_CAPTION_STATE` / `ENABLE_CAPTIONS` (popup → content; `GET_TRANSCRIPT_CUES` serves the background relay that hands the transcript to the offscreen document at finalize, and is the only one that returns timings structurally rather than pre-formatted); `PERF_REPORT_STATE` (background → content), which re-reports the block-observer count after the background clears the perf snapshot for a new recording; and the `MEETING_ENDED` message it emits to the background to drive auto-stop.
 
 ## Testing notes
 
+- `__tests__/captionBuffer.test.ts` feeds the buffer the way the DOM does — each reading is the speaker's turn from its beginning — and pins the one property the shape makes easy to lose: a second commit says only what the first did not.
 - `__tests__/MeetingEndDetector.test.ts` drives the detector against a fake `MeetingProviderAdapter` returning scripted lifecycle states — the *logic* (seen-active gate, grace, re-check, report-once) is unit-tested without a real DOM.
 - `CaptionBuffer` is pure-ish (timers + maps) and tested by feeding caption sequences and asserting committed lines.
 - **`GoogleMeetAdapter`'s selectors cannot be unit-tested meaningfully** — they only mean anything against real Meet. The real-Meet e2e harness is the only thing that catches selector rot; treat a green unit suite as *necessary, not sufficient* for this module.
