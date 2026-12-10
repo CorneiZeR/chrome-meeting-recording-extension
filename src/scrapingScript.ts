@@ -55,6 +55,20 @@ const perfRuntimeReady = configurePerfRuntime({
   },
 });
 
+/**
+ * Clicks an element the page owns, reporting rather than throwing: a Meet
+ * control can be detached between the query and the click, and no failure to
+ * turn captions on may take a recording down with it.
+ */
+function clickQuietly(element: HTMLElement): boolean {
+  try {
+    element.click();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 type ObservedCaptionBlock = {
   observer: MutationObserver;
   textNode: HTMLElement;
@@ -95,38 +109,70 @@ class TranscriptCollector {
    * hidden source to read — so enabling it is the only way to have anything to
    * scrape. Resolves to whether captions ended up live; a failure is reported,
    * never thrown, because a recording must not depend on it.
+   *
+   * Two shapes of control, one path: the toggle may sit in the call bar (older
+   * Meet) or inside a menu that a call-bar button opens on demand (current
+   * Meet, where the toggle does not exist in the DOM until then). The menu is
+   * opened only when the toggle cannot be found without it, and clicked shut
+   * again afterwards — it stays open otherwise, and the tab recording would
+   * capture it covering the call. One timeout budget spans both steps.
    */
   async ensureCaptionsEnabled(
     timeoutMs = TIMEOUTS.CAPTIONS_ENABLE_TIMEOUT_MS
   ): Promise<boolean> {
     if (this.areCaptionsActive()) return true;
 
-    const toggle = this.provider.findCaptionsToggle(document);
-    if (!toggle) return false;
+    const deadline = Date.now() + timeoutMs;
+    let toggle = this.provider.findCaptionsToggle(document);
+    let menuTrigger: HTMLElement | null = null;
 
-    try {
-      toggle.click();
-    } catch {
-      return false;
+    if (!toggle) {
+      menuTrigger = this.provider.findCaptionsMenuTrigger(document);
+      if (!menuTrigger || !clickQuietly(menuTrigger)) return false;
+      toggle = await this.pollUntil(() => this.provider.findCaptionsToggle(document), deadline);
+      if (!toggle) return false;
     }
-    return this.waitForCaptionsRegion(timeoutMs);
+
+    const clicked = clickQuietly(toggle);
+    const enabled = clicked && (await this.waitForCaptionsRegion(deadline));
+    if (menuTrigger) this.closeCaptionsMenu(menuTrigger);
+    return enabled;
+  }
+
+  /**
+   * Clicks the captions menu shut, but only while it is still open — the toggle
+   * that lives inside it is the one witness to that.
+   *
+   * The trigger is a toggle of its own, and Meet closes the menu by itself on
+   * some paths, so a blind second click is as likely to re-open the menu over
+   * the call as to close it.
+   */
+  private closeCaptionsMenu(menuTrigger: HTMLElement): void {
+    if (!this.provider.findCaptionsToggle(document)) return;
+    clickQuietly(menuTrigger);
   }
 
   /** Polls until the captions region attaches, or the budget runs out. */
-  private waitForCaptionsRegion(timeoutMs: number): Promise<boolean> {
+  private async waitForCaptionsRegion(deadline: number): Promise<boolean> {
+    const region = await this.pollUntil(() => this.provider.findCaptionsRegion(document), deadline);
+    if (!region) return false;
+    // Attach immediately rather than waiting for the body observer to fire,
+    // so the first utterance after enabling is not missed.
+    this.attachRegion(region);
+    return true;
+  }
+
+  /** Re-runs `find` on the enable-poll interval until it hits or `deadline` passes. */
+  private pollUntil<T>(find: () => T | null, deadline: number): Promise<T | null> {
     return new Promise((resolve) => {
-      const deadline = Date.now() + timeoutMs;
       const check = () => {
-        const region = this.provider.findCaptionsRegion(document);
-        if (region) {
-          // Attach immediately rather than waiting for the body observer to fire,
-          // so the first utterance after enabling is not missed.
-          this.attachRegion(region);
-          resolve(true);
+        const found = find();
+        if (found) {
+          resolve(found);
           return;
         }
         if (Date.now() >= deadline) {
-          resolve(false);
+          resolve(null);
           return;
         }
         setTimeout(check, TIMEOUTS.CAPTIONS_ENABLE_POLL_MS);

@@ -14,6 +14,7 @@ Meet has **no transcript API**. The only way to capture a transcript is to scrap
 
 - **The DOM is Google's, not ours.** Class names are obfuscated and rotate; the captions container, speaker blocks, and leave-call controls can move or disappear in any Meet release. There is no contract and no deprecation window.
 - **Captions cannot be read unless Meet is generating them.** There is no hidden transcript source: Meet renders caption text only while its own control is on. `ensureCaptionsEnabled` therefore clicks that control (found the same language-independent way as everything else) and waits for the region to attach, so a recording is not silently transcript-less. It resolves `false` rather than throwing — a recording must never depend on it.
+- **That control is two clicks, not one, and the first one is all that exists up front.** Current Meet keeps the on/off toggle (`jsname="RrG0hf"`) inside a menu that a call-bar button opens on demand — the toggle is simply absent from the DOM until then, so looking for it alone finds nothing. `ensureCaptionsEnabled` opens the menu (`findCaptionsMenuTrigger`, keyed on the `translate_cc` ligature) only when the toggle is not already reachable, and clicks the trigger a second time to shut the menu afterwards: it stays open otherwise, and the tab recording would capture it sitting over the call. That closing click is conditional on the toggle still being in the DOM — the trigger is a toggle of its own, Meet dismisses the menu by itself on some paths, and a blind second click would re-open it. An older Meet that toggles captions straight from the call bar still takes the one-click path.
 - **Meet is localized; its DOM text is not a stable identifier.** Every `aria-label`, `data-tooltip` and post-call sentence is translated, so a selector written against English text captures nothing for a user running Meet in another language — and does so silently, because an empty transcript looks exactly like a call where nobody spoke. Primary selectors are therefore language-independent: obfuscated `jscontroller`/`jsname` handles, Material Symbols ligature names (`call_end`, marked `notranslate`), and DOM structure. English text patterns remain only as secondary fallbacks.
 - **All of that risk is deliberately concentrated in one place.** Every Meet-specific selector lives behind the `MeetingProviderAdapter` interface, implemented by `GoogleMeetAdapter`. The collection pipeline, the buffer, and the end detector are **provider-agnostic** — they never touch a raw selector. So a Meet redesign is a one-file fix (`GoogleMeetAdapter.ts`), not a scavenger hunt.
 
@@ -21,6 +22,8 @@ Meet has **no transcript API**. The only way to capture a transcript is to scrap
 interface MeetingProviderAdapter {
   getProviderInfo(location, root): MeetingProviderInfo;
   findCaptionsRegion(root): HTMLElement | null;   // the captions container
+  findCaptionsToggle(root): HTMLElement | null;     // captions on/off control
+  findCaptionsMenuTrigger(root): HTMLElement | null; // what reveals that control
   collectCaptionBlocks(node): HTMLElement[];        // speaker blocks within
   getCaptionBlockData(block): CaptionBlockData | null; // { key, speakerName, textNode }
   getMeetingLifecycleState(root): 'active' | 'ended' | 'unknown';
@@ -85,6 +88,8 @@ The single most likely failure in the whole extension. Triage:
 | :--- | :--- | :--- |
 | Transcript empty, recording fine | `findCaptionsRegion` / `collectCaptionBlocks` selectors stale | `GoogleMeetAdapter.ts` |
 | Transcript empty **only** in a non-English Meet | a selector regressed to matching localized UI text | `GoogleMeetAdapter.ts` |
+| Captions never switch on by themselves; on by hand they transcribe fine | `findCaptionsToggle` / `findCaptionsMenuTrigger` no longer match the captions control, or Meet moved the toggle behind another layer | `GoogleMeetAdapter.ts` |
+| A Meet menu sits open over the recorded video | the captions menu was opened and not clicked shut | `../scrapingScript.ts` (`ensureCaptionsEnabled`) |
 | Speaker names wrong/blank | `getCaptionBlockData` (name/text node) selector drift | `GoogleMeetAdapter.ts` |
 | Auto-stop never fires / fires late | `getMeetingLifecycleState` no longer recognizes the post-call DOM | `GoogleMeetAdapter.ts` |
 | Auto-stop fires mid-call | lifecycle state flapping to non-`active` | `GoogleMeetAdapter.ts` + grace window |

@@ -18,6 +18,9 @@ import type { MeetingProviderInfo } from '../shared/provider';
  *   5. Find the parent container (one per active speaker) and update captionBlock.
  *   6. Inspect the captions container and the leave-call button and update
  *      captionsRegion / leaveCallControl.
+ *   7. Open the captions control in the call bar and check whether the on/off
+ *      toggle is that button itself or sits in a menu behind it; update
+ *      captionsToggle and the menu-trigger ligatures accordingly.
  *
  * ⚠️  NEVER MATCH ON UI TEXT. Meet localizes every `aria-label`, `data-tooltip`
  * and post-call sentence, so a selector written against English strings silently
@@ -28,7 +31,16 @@ import type { MeetingProviderInfo } from '../shared/provider';
  * Symbols ligature names, DOM structure); the English text patterns are kept
  * only as an extra fallback for when those handles rotate.
  *
- * Last verified: 2026-08 (Meet 8.1.x, verified against a live ru-locale call)
+ * ⚠️  THE CAPTIONS CONTROL IS TWO CLICKS, NOT ONE. Meet moved the on/off
+ * toggle out of the call bar: the bar now holds a "captions and translation"
+ * button (Material Symbols ligature `translate_cc`) that opens a menu, and the
+ * real toggle (`jsname="RrG0hf"`) is created inside that menu on demand. It is
+ * absent from the DOM until the menu is open, so a `findCaptionsToggle` pass
+ * over a fresh call finds nothing — see `findCaptionsMenuTrigger`. The menu
+ * also stays open until something closes it, and the tab recording would
+ * capture it, so the caller clicks the trigger a second time to shut it.
+ *
+ * Last verified: 2026-12 (Meet, verified against a live ru-locale call)
  */
 const MEET_SELECTORS = {
   captionText: '.ygicle',
@@ -52,8 +64,18 @@ const MEET_SELECTORS = {
    * locale.
    */
   materialIcon: 'i.google-symbols, i.google-material-icons, span.google-symbols, span.material-icons',
-  /** Language-independent handle for the captions on/off control. */
+  /**
+   * Language-independent handle for the captions on/off control. Present only
+   * while the captions menu that holds it is open.
+   */
   captionsToggle: '[jsname="RrG0hf"]',
+  /**
+   * English-only fallback for the call-bar button that opens the captions menu,
+   * kept for when the `translate_cc` ligature rotates. Scoped to buttons so it
+   * cannot match the captions region, which carries the same label.
+   */
+  captionsMenuTriggerByLabel:
+    'button[aria-label*="Captions" i], [role="button"][aria-label*="Captions" i]',
   /** Any clickable ancestor an icon may sit inside. */
   clickable: 'button, [role="button"]',
 } as const;
@@ -65,6 +87,13 @@ const LEAVE_CALL_ICON_LIGATURE = 'call_end';
  * rather than the element, so either one identifies the same button.
  */
 const CAPTIONS_ICON_LIGATURES = ['closed_caption', 'closed_caption_off', 'closed_caption_disabled'];
+
+/**
+ * The call-bar button that opens the captions menu. Its own ligature says
+ * "captions and translation" rather than "captions", because the menu it opens
+ * covers both.
+ */
+const CAPTIONS_MENU_ICON_LIGATURES = ['translate_cc'];
 
 /**
  * English-only, and deliberately so: these merely refine an already-detected end
@@ -135,11 +164,30 @@ export class GoogleMeetAdapter implements MeetingProviderAdapter {
    * Language-independent by the same rule as everything else here: the
    * obfuscated `jsname` first, then the Material Symbols ligature, which Meet
    * swaps between the on and off faces of the same button.
+   *
+   * Returns `null` on a current Meet until the captions menu is open, because
+   * that is where the toggle now lives — open it with `findCaptionsMenuTrigger`
+   * first.
    */
   findCaptionsToggle(root: ParentNode): HTMLElement | null {
     const byHandle = root.querySelector<HTMLElement>(MEET_SELECTORS.captionsToggle);
     if (byHandle) return byHandle;
     return findByIconLigature(root, CAPTIONS_ICON_LIGATURES);
+  }
+
+  /**
+   * Locates the call-bar button that opens the captions menu — on a current
+   * Meet, the only place the on/off toggle can be reached from.
+   *
+   * The ligature comes first for the usual reason: it reads the same in every
+   * locale. The English label is kept only as a fallback. Returns `null` on an
+   * older Meet whose call bar toggles captions directly, which the caller
+   * treats as "nothing left to open" rather than as a failure.
+   */
+  findCaptionsMenuTrigger(root: ParentNode): HTMLElement | null {
+    const byIcon = findByIconLigature(root, CAPTIONS_MENU_ICON_LIGATURES);
+    if (byIcon) return byIcon;
+    return root.querySelector<HTMLElement>(MEET_SELECTORS.captionsMenuTriggerByLabel);
   }
 
   collectCaptionBlocks(node: Node): HTMLElement[] {
@@ -160,6 +208,9 @@ export class GoogleMeetAdapter implements MeetingProviderAdapter {
     const speakerName =
       block.querySelector<HTMLElement>(MEET_SELECTORS.speakerName)?.textContent?.trim() ?? ' ';
 
+    // `data-participant-id` is gone from current caption blocks, so the speaker
+    // name carries the key instead — which only merges two participants sharing
+    // a display name. The attribute is still read first, for an older Meet.
     return {
       key: block.getAttribute('data-participant-id') || speakerName,
       speakerName,

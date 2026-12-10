@@ -523,6 +523,7 @@ State persistence:  chrome.storage.session → RecordingSessionSnapshot + detach
 - The extension only scrapes from `https://meet.google.com/*`.
 - Reload the Google Meet page after loading or reloading the extension.
 - The language of the Meet interface does not matter: caption scraping and meeting-end detection key off language-independent DOM handles, not translated labels. If captions are visibly on and the transcript stays empty in **any** locale, the selectors in `src/content/GoogleMeetAdapter.ts` have gone stale.
+- If captions stay off when a recording starts but transcribe fine once you switch them on by hand, it is the captions *control* that moved, not the scraper. Meet keeps the on/off toggle inside a menu behind the call-bar captions button, and both are matched in `src/content/GoogleMeetAdapter.ts` (`findCaptionsToggle`, `findCaptionsMenuTrigger`).
 
 **"Failed to start recording: Offscreen not ready" or similar.**
 
@@ -1314,7 +1315,7 @@ Even in Drive mode, the extension records locally first and uploads only after s
 
 ### Google Meet selectors are fragile
 
-`GoogleMeetAdapter` contains reverse-engineered selectors. If transcripts stop working after a Meet UI change, start there.
+`GoogleMeetAdapter` contains reverse-engineered selectors. If transcripts stop working after a Meet UI change, start there — including when the breakage is that captions no longer switch themselves on, which is a selector for Meet's captions control rather than for the caption text.
 
 ### Mixed mic mode uses a real audio graph
 

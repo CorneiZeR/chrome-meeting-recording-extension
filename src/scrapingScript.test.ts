@@ -56,6 +56,40 @@ function mountCaptionsToggle(onClick?: () => void): HTMLButtonElement {
   return button;
 }
 
+/**
+ * The current Meet captions control: a call-bar button that opens a menu, with
+ * the real on/off toggle created inside that menu only while it is open.
+ */
+function mountCaptionsMenu(onToggle?: () => void): {
+  trigger: HTMLButtonElement;
+  triggerClicks: () => number;
+} {
+  const trigger = document.createElement('button');
+  trigger.setAttribute('aria-label', 'Субтитры и перевод');
+  const icon = document.createElement('i');
+  icon.className = 'google-symbols notranslate';
+  icon.textContent = 'translate_cc';
+  trigger.appendChild(icon);
+
+  let clicks = 0;
+  let toggle: HTMLButtonElement | null = null;
+  trigger.addEventListener('click', () => {
+    clicks += 1;
+    if (toggle) {
+      toggle.remove();
+      toggle = null;
+      return;
+    }
+    toggle = document.createElement('button');
+    toggle.setAttribute('jsname', 'RrG0hf');
+    if (onToggle) toggle.addEventListener('click', onToggle);
+    document.body.appendChild(toggle);
+  });
+
+  document.body.appendChild(trigger);
+  return { trigger, triggerClicks: () => clicks };
+}
+
 function mountLeaveCallControl(): HTMLButtonElement {
   const button = document.createElement('button');
   button.setAttribute('aria-label', 'Leave call');
@@ -139,6 +173,89 @@ describe('scrapingScript', () => {
     await jest.advanceTimersByTimeAsync(TIMEOUTS.CAPTIONS_ENABLE_TIMEOUT_MS + 500);
 
     await expect(enabling).resolves.toBe(false);
+  });
+
+  it('opens the captions menu to reach a toggle that is not in the call bar', async () => {
+    mountCaptionsMenu(() => {
+      mountCaptionsRegion(createCaptionBlock('user1', 'Иван Петров', 'Привет'));
+    });
+
+    const enabling = getCollector().ensureCaptionsEnabled();
+    await jest.advanceTimersByTimeAsync(TIMEOUTS.CAPTIONS_ENABLE_POLL_MS * 2);
+    await expect(enabling).resolves.toBe(true);
+    expect(getCollector().areCaptionsActive()).toBe(true);
+
+    jest.advanceTimersByTime(TIMEOUTS.CAPTION_GRACE_MS + 100);
+    expect((window as any).getTranscript()).toContain('Иван Петров : Привет');
+  });
+
+  it('closes the captions menu again so the recording does not capture it', async () => {
+    const { triggerClicks } = mountCaptionsMenu(() => {
+      mountCaptionsRegion(createCaptionBlock('user1', 'Иван Петров', 'Привет'));
+    });
+
+    const enabling = getCollector().ensureCaptionsEnabled();
+    await jest.advanceTimersByTimeAsync(TIMEOUTS.CAPTIONS_ENABLE_POLL_MS * 2);
+    await enabling;
+
+    expect(triggerClicks()).toBe(2);
+    expect(document.querySelector('[jsname="RrG0hf"]')).toBeNull();
+  });
+
+  it('leaves the trigger alone when the menu never produced a toggle', async () => {
+    const trigger = document.createElement('button');
+    const icon = document.createElement('i');
+    icon.className = 'google-symbols notranslate';
+    icon.textContent = 'translate_cc';
+    trigger.appendChild(icon);
+    const clicked = jest.fn();
+    trigger.addEventListener('click', clicked);
+    document.body.appendChild(trigger);
+
+    const enabling = getCollector().ensureCaptionsEnabled();
+    await jest.advanceTimersByTimeAsync(TIMEOUTS.CAPTIONS_ENABLE_TIMEOUT_MS + 500);
+
+    await expect(enabling).resolves.toBe(false);
+    // A second click on a trigger that is itself a toggle would open the menu,
+    // not close it: nothing proves one is open.
+    expect(clicked).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not re-open a captions menu that Meet closed by itself', async () => {
+    const trigger = document.createElement('button');
+    const icon = document.createElement('i');
+    icon.className = 'google-symbols notranslate';
+    icon.textContent = 'translate_cc';
+    trigger.appendChild(icon);
+    let clicks = 0;
+    trigger.addEventListener('click', () => {
+      clicks += 1;
+      if (clicks > 1) return;
+      const toggle = document.createElement('button');
+      toggle.setAttribute('jsname', 'RrG0hf');
+      toggle.addEventListener('click', () => {
+        // Meet dismisses the menu as the toggle is used.
+        toggle.remove();
+        mountCaptionsRegion(createCaptionBlock('user1', 'Иван Петров', 'Привет'));
+      });
+      document.body.appendChild(toggle);
+    });
+    document.body.appendChild(trigger);
+
+    const enabling = getCollector().ensureCaptionsEnabled();
+    await jest.advanceTimersByTimeAsync(TIMEOUTS.CAPTIONS_ENABLE_POLL_MS * 2);
+
+    await expect(enabling).resolves.toBe(true);
+    expect(clicks).toBe(1);
+  });
+
+  it('does not open the captions menu when captions are already on', async () => {
+    mountCaptionsRegion(createCaptionBlock('user1', 'John Doe', 'Hello'));
+    await flushMutations();
+    const { triggerClicks } = mountCaptionsMenu();
+
+    await expect(getCollector().ensureCaptionsEnabled()).resolves.toBe(true);
+    expect(triggerClicks()).toBe(0);
   });
 
   it('reports failure when Meet exposes no captions control at all', async () => {

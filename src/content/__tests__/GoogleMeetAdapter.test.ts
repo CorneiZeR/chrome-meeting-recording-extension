@@ -141,6 +141,39 @@ describe('GoogleMeetAdapter', () => {
       expect(adapter.findCaptionsToggle(document)).toBeNull();
     });
 
+    it('finds the captions menu trigger by its translate_cc icon', () => {
+      const button = document.createElement('button');
+      button.setAttribute('aria-label', 'Субтитры и перевод');
+      const icon = document.createElement('i');
+      icon.className = 'quRWN-Bz112c google-symbols notranslate';
+      icon.textContent = 'translate_cc';
+      button.appendChild(icon);
+      document.body.appendChild(button);
+
+      expect(adapter.findCaptionsMenuTrigger(document)).toBe(button);
+    });
+
+    it('finds the captions menu trigger by its English label when the ligature rotates', () => {
+      const button = document.createElement('button');
+      button.setAttribute('aria-label', 'Captions and translation');
+      document.body.appendChild(button);
+
+      expect(adapter.findCaptionsMenuTrigger(document)).toBe(button);
+    });
+
+    it('never mistakes the captions region for the menu trigger', () => {
+      const region = document.createElement('div');
+      region.setAttribute('role', 'region');
+      region.setAttribute('aria-label', 'Captions');
+      document.body.appendChild(region);
+
+      expect(adapter.findCaptionsMenuTrigger(document)).toBeNull();
+    });
+
+    it('returns null for the menu trigger when the call bar has no captions control', () => {
+      expect(adapter.findCaptionsMenuTrigger(document)).toBeNull();
+    });
+
     it('collects caption blocks within a container', () => {
       const container = document.createElement('div');
       container.appendChild(makeBlock({ id: 'u1' }));

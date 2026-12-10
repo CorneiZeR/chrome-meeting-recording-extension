@@ -20,6 +20,12 @@ export interface MeetingProviderAdapter {
   findCaptionsRegion(root: ParentNode): HTMLElement | null;
   /** The captions on/off control, so captions can be enabled without the user. */
   findCaptionsToggle(root: ParentNode): HTMLElement | null;
+  /**
+   * The control that reveals the captions on/off toggle when the provider keeps
+   * it behind a menu, or `null` when the toggle sits in the call controls
+   * directly. Clicking it is expected to toggle that menu open and shut.
+   */
+  findCaptionsMenuTrigger(root: ParentNode): HTMLElement | null;
   collectCaptionBlocks(node: Node): HTMLElement[];
   getCaptionBlockData(block: HTMLElement): CaptionBlockData | null;
   getMeetingLifecycleState(root: ParentNode): MeetingLifecycleState;
